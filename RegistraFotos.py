@@ -35,33 +35,68 @@ class CameraCapture:
         # Create output folder if it doesn't exist
         os.makedirs(self.output_folder, exist_ok=True)
         
-    def open_camera(self) -> bool:
+    def open_camera(self, preferred_backend: int = None) -> bool:
         """
         Open camera and check if successful
         :return: True if camera opened successfully
         """
-        try:
-            self.capture = cv2.VideoCapture(self.camera_id)
-            if not self.capture.isOpened():
-                print(f"Erro: Não foi possível abrir a câmera {self.camera_id}")
-                return False
-            
-            # Set desired resolution
-            self.capture.set(cv2.CAP_PROP_FRAME_WIDTH, self.target_width)
-            self.capture.set(cv2.CAP_PROP_FRAME_HEIGHT, self.target_height)
-            
-            print(f"Câmera {self.camera_id} aberta com sucesso!")
-            
-            # Get actual camera resolution for info
-            width = int(self.capture.get(cv2.CAP_PROP_FRAME_WIDTH))
-            height = int(self.capture.get(cv2.CAP_PROP_FRAME_HEIGHT))
-            fps = int(self.capture.get(cv2.CAP_PROP_FPS))
-            print(f"Resolução: {width}x{height} @ {fps}FPS")
-            
-            return True
-        except Exception as e:
-            print(f"Erro ao abrir câmera: {e}")
-            return False
+        # Try opening the camera with a preferred backend first (if provided),
+        # then fall back to other backends to improve compatibility on Windows.
+        backends = []
+        if preferred_backend is not None:
+            backends.append(preferred_backend)
+        backends.append(None)
+        if hasattr(cv2, 'CAP_DSHOW') and (preferred_backend != cv2.CAP_DSHOW):
+            backends.append(cv2.CAP_DSHOW)
+        if hasattr(cv2, 'CAP_MSMF') and (preferred_backend != cv2.CAP_MSMF):
+            backends.append(cv2.CAP_MSMF)
+
+        last_exception = None
+        for backend in backends:
+            try:
+                if backend is None:
+                    cap = cv2.VideoCapture(self.camera_id)
+                    backend_name = 'default'
+                else:
+                    cap = cv2.VideoCapture(self.camera_id, backend)
+                    backend_name = getattr(cv2, [k for k, v in globals().items() if v == backend][0], str(backend)) if False else str(backend)
+
+                if not cap or not cap.isOpened():
+                    # failed to open with this backend
+                    try:
+                        cap.release()
+                    except Exception:
+                        pass
+                    continue
+
+                # Set desired resolution
+                cap.set(cv2.CAP_PROP_FRAME_WIDTH, self.target_width)
+                cap.set(cv2.CAP_PROP_FRAME_HEIGHT, self.target_height)
+
+                # Try read a frame to validate
+                ret, _ = cap.read()
+                if not ret:
+                    # cannot read frame
+                    cap.release()
+                    continue
+
+                self.capture = cap
+                print(f"Câmera {self.camera_id} aberta com sucesso (backend={backend_name})!")
+                width = int(self.capture.get(cv2.CAP_PROP_FRAME_WIDTH))
+                height = int(self.capture.get(cv2.CAP_PROP_FRAME_HEIGHT))
+                fps = int(self.capture.get(cv2.CAP_PROP_FPS))
+                print(f"Resolução: {width}x{height} @ {fps}FPS")
+                return True
+
+            except Exception as e:
+                last_exception = e
+                try:
+                    cap.release()
+                except Exception:
+                    pass
+
+        print(f"Erro: Não foi possível abrir a câmera {self.camera_id}. Último erro: {last_exception}")
+        return False
     
     def capture_photo(self, frame) -> str:
         """
@@ -312,5 +347,184 @@ def mainCamera():
     camera.run()
 
 
+def scan_cameras(max_index: int = 6, timeout: float = 0.5):
+    """Probe camera device indices and return a list of available indices.
+
+    This function tries to open each index from 0..max_index-1 and
+    attempts to read a frame. It returns indices that successfully open.
+    """
+    found = []
+    print(f"Procurando webcams nos índices 0..{max_index - 1}...")
+    # Try a few backends for better detection on Windows
+    backends = [None]
+    if hasattr(cv2, 'CAP_DSHOW'):
+        backends.append(cv2.CAP_DSHOW)
+    if hasattr(cv2, 'CAP_MSMF'):
+        backends.append(cv2.CAP_MSMF)
+
+    for i in range(max_index):
+        opened = False
+        for backend in backends:
+            cap = None
+            try:
+                if backend is None:
+                    cap = cv2.VideoCapture(i)
+                    backend_name = 'default'
+                else:
+                    cap = cv2.VideoCapture(i, backend)
+                    backend_name = str(backend)
+
+                if not cap or not cap.isOpened():
+                    try:
+                        cap.release()
+                    except Exception:
+                        pass
+                    continue
+
+                cap.set(cv2.CAP_PROP_FRAME_WIDTH, 320)
+                cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 240)
+                ret, _ = cap.read()
+                cap.release()
+                if ret:
+                    found.append(i)
+                    print(f"Índice {i} detectado (backend={backend_name})")
+                    opened = True
+                    break
+            except Exception:
+                try:
+                    if cap:
+                        cap.release()
+                except Exception:
+                    pass
+        if not opened:
+            # no backend worked for this index
+            pass
+    if found:
+        print("Câmeras detectadas:", found)
+    else:
+        print("Nenhuma câmera detectada automaticamente")
+    return found
+
+
+def mainTwoCameras():
+    """Main entry point for two independent cameras"""
+    print("=" * 50)
+    print("APLICAÇÃO DE CAPTURA - DUAS CÂMERAS")
+    print("=" * 50)
+
+    # Fixed resolution: Full HD
+    width, height = 1920, 1080
+    print(f"Resolução: Full HD (1920x1080)\n")
+
+    # Always use camera IDs 1 (left) and 2 (right) without prompts or DSHOW
+    left_id = 1
+    right_id = 2
+
+    # Save all photos into a single folder './photos' using the same filename pattern
+    common_folder = './photos'
+    cam_left = CameraCapture(camera_id=left_id, output_folder=common_folder, width=width, height=height)
+    cam_right = CameraCapture(camera_id=right_id, output_folder=common_folder, width=width, height=height)
+
+    ok_left = cam_left.open_camera()
+    ok_right = cam_right.open_camera()
+    if not ok_left or not ok_right:
+        print("Erro ao abrir uma ou mais câmeras (tentando IDs 1 e 2). Verifique conexões e drivers.")
+        if ok_left:
+            cam_left.close()
+        if ok_right:
+            cam_right.close()
+        return
+
+    print("\n=== Câmeras abertas ===")
+    print("Pressione A para capturar câmera esquerda")
+    print("Pressione D para capturar câmera direita")
+    print("Pressione G para deletar a foto mais antiga (pasta ./photos)")
+    print("Pressione ESC para sair\n")
+
+    # Prepare windows
+    left_win = "Camera Esquerda"
+    right_win = "Camera Direita"
+    cv2.namedWindow(left_win, cv2.WINDOW_NORMAL)
+    cv2.namedWindow(right_win, cv2.WINDOW_NORMAL)
+    display_width = min(int(width * 0.45), 960)
+    display_height = min(int(height * 0.45), 540)
+    cv2.resizeWindow(left_win, display_width, display_height)
+    cv2.resizeWindow(right_win, display_width, display_height)
+
+    last_capture_left = 0
+    last_capture_right = 0
+    capture_cooldown = 0.5
+    last_photo_capture_left = 0
+    last_photo_capture_right = 0
+    feedback_duration = 1.5
+    photo_count_left = 0
+    photo_count_right = 0
+
+    try:
+        while True:
+            ret_l, frame_l = cam_left.capture.read()
+            ret_r, frame_r = cam_right.capture.read()
+
+            if not ret_l:
+                print("Erro ao capturar frame da câmera esquerda")
+            if not ret_r:
+                print("Erro ao capturar frame da câmera direita")
+            if not ret_l and not ret_r:
+                break
+
+            if ret_l:
+                frame_l = cv2.flip(frame_l, 1)
+                display_l = frame_l.copy()
+                current_time = time.time()
+                show_feedback_l = (current_time - last_photo_capture_left) < feedback_duration
+                if show_feedback_l and (current_time - last_photo_capture_left) < 0.15:
+                    display_l = cv2.addWeighted(display_l, 0.3, np.ones_like(display_l) * 255, 0.7, 0)
+                cam_left.draw_ui(display_l, show_feedback=show_feedback_l)
+                cv2.imshow(left_win, display_l)
+
+            if ret_r:
+                frame_r = cv2.flip(frame_r, 1)
+                display_r = frame_r.copy()
+                current_time = time.time()
+                show_feedback_r = (current_time - last_photo_capture_right) < feedback_duration
+                if show_feedback_r and (current_time - last_photo_capture_right) < 0.15:
+                    display_r = cv2.addWeighted(display_r, 0.3, np.ones_like(display_r) * 255, 0.7, 0)
+                cam_right.draw_ui(display_r, show_feedback=show_feedback_r)
+                cv2.imshow(right_win, display_r)
+
+            key = cv2.waitKey(1) & 0xFF
+            if key == 27:  # ESC
+                print("\nSaindo...")
+                break
+            elif key == ord('a') or key == ord('A'):
+                now = time.time()
+                if now - last_capture_left > capture_cooldown and ret_l:
+                    filename = cam_left.capture_photo(frame_l)
+                    if filename:
+                        photo_count_left += 1
+                        last_photo_capture_left = now
+                    last_capture_left = now
+            elif key == ord('d') or key == ord('D'):
+                now = time.time()
+                if now - last_capture_right > capture_cooldown and ret_r:
+                    filename = cam_right.capture_photo(frame_r)
+                    if filename:
+                        photo_count_right += 1
+                        last_photo_capture_right = now
+                    last_capture_right = now
+            elif key == ord('g') or key == ord('G'):
+                # delete the oldest photo from the shared photos folder
+                cam_left.delete_oldest_photo()
+
+    except KeyboardInterrupt:
+        print("\nInterrompido pelo usuário")
+    finally:
+        cam_left.close()
+        cam_right.close()
+        print(f"\nTotal fotos esquerda: {photo_count_left}")
+        print(f"Total fotos direita: {photo_count_right}")
+
+
 if __name__ == '__main__':
-    mainCamera()
+    # Always run two-camera mode using IDs 1 and 2
+    mainTwoCameras()
