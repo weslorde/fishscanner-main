@@ -18,42 +18,7 @@ from ocean.drawingfish import DrawingFish, FISH_SHADER_CODE
 from ocean.drawingseaweed import DrawingSeaweed, SEAWEED_SHADER_CODE
 from ocean.drawingstatic import DrawingStatic
 
-import subprocess
-'''
-def abrir_novo_terminal(caminho_script):
-    subprocess.Popen(["start", "cmd", "/k", "python", caminho_script], shell=True)
-
-
-if __name__ == "__main__":
-    abrir_novo_terminal("RegistraFotos.py")
-    print("Novo terminal aberto, continuando o main original...")
-
-'''
-'''
-import subprocess
-import os
-import sys
-
-def abrir_novo_terminal(caminho_exe):
-    subprocess.Popen(["start", "cmd", "/k", caminho_exe], shell=True)
-
-if __name__ == "__main__":
-    if getattr(sys, 'frozen', False):
-        # Rodando como .exe (depois de compilado)
-        pasta_atual = os.path.dirname(sys.executable)
-    else:
-        # Rodando como script .py (durante desenvolvimento)
-        pasta_atual = os.path.dirname(os.path.abspath(__file__))
-
-    caminho_exe = os.path.join(pasta_atual, "RegistraFotos.exe")
-
-    abrir_novo_terminal(caminho_exe)
-    print("Novo terminal aberto, continuando o main original...")
-'''
-
-
-
-    
+from playsound import playsound   
 
 def create_back_layer(
         filename: str,
@@ -246,6 +211,17 @@ def load_fish_from_files(
     return file_to_fish
 
 
+NEW_FISH_SOUND_FILE = 'sounds/new_fish.mp3'
+
+
+from playsound import playsound
+from threading import Thread
+
+def play_new_fish_sound() -> None:
+    if os.path.isfile(NEW_FISH_SOUND_FILE):
+        Thread(target=playsound, args=(NEW_FISH_SOUND_FILE,), daemon=True).start()
+
+
 def watch_photos_folder(
         scanner: SimpleScanner,
         scanned_fish_queue: Queue,
@@ -320,6 +296,9 @@ def create_key_processor(
     return keys_processor
 
 
+FISH_APPEAR_DELAY_MSEC = 700  # ajuste esse valor manualmente até sincronizar com o áudio
+
+
 def create_animation_function(
         renderer: Renderer,
         drawings_list: List[Drawing],
@@ -331,31 +310,31 @@ def create_animation_function(
         fish_shader_program: int = 0,
         bubble_texture: int = 0,
 ) -> Callable:
-    """
-    Wrapper for animation function
-    :param renderer: Object of the Engine to draw all the objects
-    :param drawings_list: Lists of sprites to draw
-    :param scanned_fish_queue: Queue with scanning results
-    :param deleted_files_queue: Queue with deleted file paths
-    :param fish_queue: Queue to maintain order of fish
-    :param fish_limit: Maximum amount of fish to draw
-    :param timer_msec: Timer interval value for animation
-    :param fish_shader_program: ID of fish shader
-    :param bubble_texture: ID of bubble texture
-    :return: Function in the format for the GLUT
-    """
+    def add_fish_to_scene(scanned_fish, source_file):
+        """Cria e insere o peixe na cena — chamado após o delay."""
+        drawing = DrawingFish(Renderer.create_texture(scanned_fish),
+                              shader=fish_shader_program,
+                              bubble_texture_id=bubble_texture,
+                              source_file=source_file)
+        drawings_list.append(drawing)
+        fish_queue.put(drawing)
+
+        if fish_queue.qsize() > fish_limit:
+            fish = fish_queue.get()
+            fish.go_away()
+
     def animate(value):
         renderer.animate(drawings_list)
         glut.glutTimerFunc(timer_msec, animate, 0)
 
-        # Check for deleted files and remove corresponding fish
+        # Remove peixes de arquivos deletados
         while deleted_files_queue.qsize() > 0:
             deleted_file = deleted_files_queue.get()
             for drawing in list(drawings_list):
                 if isinstance(drawing, DrawingFish) and drawing.source_file == deleted_file:
                     drawings_list.remove(drawing)
 
-        # Get fish scan from scanner thread
+        # Novo peixe escaneado
         if scanned_fish_queue.qsize() > 0:
             data = scanned_fish_queue.get()
             if isinstance(data, tuple):
@@ -363,18 +342,17 @@ def create_animation_function(
             else:
                 scanned_fish = data
                 source_file = None
-            drawing = DrawingFish(Renderer.create_texture(scanned_fish),
-                                  shader=fish_shader_program,
-                                  bubble_texture_id=bubble_texture,
-                                  source_file=source_file)
-            drawings_list.append(drawing)
-            fish_queue.put(drawing)
 
-        if fish_queue.qsize() > fish_limit:
-            fish = fish_queue.get()
-            fish.go_away()
+            play_new_fish_sound()  # toca o som imediatamente
 
-        # Remove dead fish from drawing list
+            # Agenda o surgimento visual do peixe com um pequeno atraso
+            glut.glutTimerFunc(
+                FISH_APPEAR_DELAY_MSEC,
+                lambda v: add_fish_to_scene(scanned_fish, source_file),
+                0
+            )
+
+        # Remove peixes mortos
         for drawing in list(drawings_list):
             if isinstance(drawing, DrawingFish) and not drawing.is_alive:
                 drawings_list.remove(drawing)
