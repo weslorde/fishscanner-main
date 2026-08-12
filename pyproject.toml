@@ -1,0 +1,11 @@
+[project]
+name = "fishscanner-main"
+version = "0.1.0"
+description = "Add your description here"
+readme = "README.md"
+requires-python = ">=3.14"
+dependencies = [
+    "opencv-python>=4.13.0.92",
+    "pyopengl>=3.1.10",
+    "pyopengl-accelerate>=3.1.10",
+]
